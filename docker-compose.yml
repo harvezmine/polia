@@ -1,0 +1,69 @@
+# Polia demo: dashboard (Next.js) + Postgres + n8n (Trend Radar).
+# Panduan lengkap: docs/DEPLOY.md. Semua rahasia diisi di .env (salin dari .env.example).
+name: polia
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: polia
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di .env}
+      POSTGRES_DB: polia
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U polia -d polia"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  web:
+    build:
+      context: ./apps/web
+    image: polia-web:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://polia:${POSTGRES_PASSWORD}@db:5432/polia
+      POLIA_INTERNAL_KEY: ${POLIA_INTERNAL_KEY:?isi POLIA_INTERNAL_KEY di .env}
+      N8N_WEBHOOK_URL: http://n8n:5678/webhook/polia-trend-radar
+      NEXT_TELEMETRY_DISABLED: "1"
+    ports:
+      # Reverse proxy (Nginx Proxy Manager/Caddy) diarahkan ke port ini. Kalau proxy ada di mesin yang sama,
+      # isi WEB_BIND=127.0.0.1 supaya port ini tidak terbuka ke internet.
+      - "${WEB_BIND:-0.0.0.0}:${WEB_PORT:-3000}:3000"
+
+  n8n:
+    image: n8nio/n8n:2.49.9
+    restart: unless-stopped
+    environment:
+      GENERIC_TIMEZONE: Asia/Jakarta
+      TZ: Asia/Jakarta
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?isi N8N_ENCRYPTION_KEY di .env}
+      # Workflow radar membaca $env (POLIA_INTERNAL_KEY, YOUTUBE_API_KEY) di node Code dan HTTP Request.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_HOST: localhost
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: http
+      N8N_SECURE_COOKIE: ${N8N_SECURE_COOKIE:-true}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "336" # jam (14 hari)
+      POLIA_INTERNAL_KEY: ${POLIA_INTERNAL_KEY}
+      POLIA_INTERNAL_URL: http://web:3000
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    volumes:
+      - n8ndata:/home/node/.n8n
+      - ./infra/n8n/workflows:/workflows:ro
+    ports:
+      # n8n hanya untuk internal: tidak pernah dibuka ke internet. Buka editornya lewat SSH tunnel (docs/DEPLOY.md).
+      - "127.0.0.1:5678:5678"
+
+volumes:
+  pgdata:
+  n8ndata:

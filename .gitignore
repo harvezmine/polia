@@ -1,0 +1,24 @@
+# dependencies & build output
+node_modules/
+.next/
+out/
+build/
+
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# local tooling / brainstorm companion
+.superpowers/
+
+# data volumes & dumps (bila dipetakan ke folder lokal)
+/data/
+*.sql
+*.sql.gz
+*.tgz
+
+# misc
+*.log
+.DS_Store
+*.tsbuildinfo

@@ -1,0 +1,252 @@
+{
+  "id": "poliaTrendRadar01",
+  "name": "Polia · Trend Radar",
+  "active": false,
+  "versionId": "6a3f0f4e-4c1b-4b7e-9d0f-2f1c8d7a9b01",
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": [],
+  "nodes": [
+    {
+      "id": "0b6a2d1e-1f0a-4a63-9a0b-000000000001",
+      "name": "Catatan",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -460,
+        -380
+      ],
+      "parameters": {
+        "content": "## Polia · Trend Radar\nMenarik sinyal tren tiap hari jam **06:00 WIB** (atau saat Admin menekan **Jalankan radar** di dashboard), lalu mengirimnya ke Polia.\n\n**Sumber live:** Google News RSS (Indonesia) per klaster, dan YouTube Data API bila `YOUTUBE_API_KEY` diisi.\n**Klaster:** energi · k3 · pdm · kawasan · bts · tenagakerja (sama dengan dashboard).\n\nn8n ini **internal**: tidak dibuka ke internet dan tidak pernah memegang token sosmed klien.",
+        "height": 260,
+        "width": 520,
+        "color": 5
+      }
+    },
+    {
+      "id": "0b6a2d1e-1f0a-4a63-9a0b-000000000002",
+      "name": "Setiap hari 06:00 WIB",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -440,
+        -60
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0b6a2d1e-1f0a-4a63-9a0b-000000000003",
+      "name": "Jalankan sekarang (internal)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -440,
+        140
+      ],
+      "webhookId": "5d2f9a3c-7e41-4c8b-b0a2-6f1e9c3d4a57",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "polia-trend-radar",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "0b6a2d1e-1f0a-4a63-9a0b-000000000004",
+      "name": "Cek kunci",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -200,
+        140
+      ],
+      "parameters": {
+        "jsCode": "// Webhook internal: hanya container web Polia (yang memegang POLIA_INTERNAL_KEY) yang boleh memicu radar.\nconst headers = $input.first().json.headers || {};\nconst expected = $env.POLIA_INTERNAL_KEY;\nif (!expected || headers['x-polia-key'] !== expected) {\n  throw new Error('Kunci internal tidak valid: radar tidak dijalankan.');\n}\nreturn [{ json: { trigger: 'manual' } }];"
+      }
+    },
+    {
+      "id": "0b6a2d1e-1f0a-4a63-9a0b-000000000005",
+      "name": "Daftar kueri",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        -60
+      ],
+      "parameters": {
+        "jsCode": "// Satu item per permintaan sumber. Kueri berita per klaster diuji terhadap Google News RSS (Des 2026).\n// Tiap klaster diambil dua kali: jendela 1 hari (utama) dan 3 hari (cadangan bila 1 hari kosong).\nconst first = $input.first();\nconst trigger = first && first.json && first.json.trigger === 'manual' ? 'manual' : 'schedule';\nconst startedAt = new Date().toISOString();\n\nconst NEWS = {\n  energi: '(\"efisiensi energi\" OR \"tarif listrik\" OR \"PLTS atap\" OR \"hemat energi\") (industri OR pabrik)',\n  k3: '(\"keselamatan kerja\" OR \"zero accident\" OR K3 OR \"kecelakaan kerja\") (pabrik OR industri OR pekerja)',\n  pdm: '\"industri 4.0\" OR manufaktur (otomasi OR digitalisasi OR AI OR robot) pabrik',\n  kawasan: '\"kawasan industri\" OR \"relokasi pabrik\" OR \"pabrik baru\" OR (Cikarang investasi)',\n  tenagakerja: '(UMK OR UMP OR \"upah minimum\" OR PHK) (buruh OR pabrik OR manufaktur)',\n  // bts (\"behind the scenes\" pabrik) adalah tren format video: diambil dari YouTube saja.\n};\n\nconst YT = {\n  energi: 'hemat energi pabrik kompresor',\n  k3: 'safety talk K3 pabrik',\n  pdm: 'predictive maintenance mesin pabrik',\n  kawasan: 'kawasan industri Cikarang',\n  bts: 'day in the life engineer pabrik',\n  tenagakerja: 'UMK buruh pabrik',\n};\n\nconst out = [];\nfor (const [cluster, q] of Object.entries(NEWS)) {\n  for (const window of ['1d', '3d']) {\n    out.push({ json: {\n      trigger, startedAt, cluster, source: 'news', window, label: 'Google News',\n      url: 'https://news.google.com/rss/search?q=' + encodeURIComponent(q + ' when:' + window) + '&hl=id&gl=ID&ceid=ID:id',\n    } });\n  }\n}\n\nconst ytKey = String($env.YOUTUBE_API_KEY || '').trim();\nif (ytKey) {\n  const after = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();\n  for (const [cluster, q] of Object.entries(YT)) {\n    const p = new URLSearchParams({\n      part: 'snippet', type: 'video', q, regionCode: 'ID', relevanceLanguage: 'id',\n      publishedAfter: after, maxResults: '8', order: 'viewCount', key: ytKey,\n    });\n    out.push({ json: { trigger, startedAt, cluster, source: 'yt', window: '7d', label: 'YouTube', url: 'https://www.googleapis.com/youtube/v3/search?' + p.toString() } });\n  }\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "0b6a2d1e-1f0a-4a63-9a0b-000000000006",
+      "name": "Ambil sumber",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        280,
+        -60
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (compatible; PoliaTrendRadar/1.0)"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text",
+              "outputPropertyName": "body"
+            }
+          },
+          "timeout": 20000,
+          "batching": {
+            "batch": {
+              "batchSize": 4,
+              "batchInterval": 400
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "0b6a2d1e-1f0a-4a63-9a0b-000000000007",
+      "name": "Urai & normalisasi",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        -60
+      ],
+      "parameters": {
+        "jsCode": "// Pasangkan tiap respons dengan kuerinya, urai RSS/JSON, ambil maks. 8 item per klaster per sumber,\n// buang duplikat, lalu susun payload untuk POST /api/internal/trends di Polia.\nconst reqs = $('Daftar kueri').all().map((i) => i.json);\nconst res = $input.all();\nconst PER_QUERY = 8;\n\nconst decode = (s) => String(s || '')\n  .replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, '$1')\n  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"')\n  .replace(/&#39;|&apos;/g, \"'\")\n  .replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n)))\n  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))\n  .replace(/&nbsp;/g, ' ')\n  .replace(/&amp;/g, '&')\n  .replace(/\\s+/g, ' ')\n  .trim();\nconst tag = (block, name) => {\n  const m = block.match(new RegExp('<' + name + '(?:\\\\s[^>]*)?>([\\\\s\\\\S]*?)</' + name + '>'));\n  return m ? decode(m[1]) : '';\n};\nconst toIso = (v) => { if (!v) return null; const d = new Date(v); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };\n\nconst status = {\n  news: { requests: 0, errors: 0, count: 0, note: '' },\n  yt: { requests: 0, errors: 0, count: 0, note: '' },\n};\nconst buckets = {};\n\nres.forEach((r, i) => {\n  const pi = r.pairedItem && typeof r.pairedItem.item === 'number' ? r.pairedItem.item : i;\n  const meta = reqs[pi] || reqs[i];\n  if (!meta) return;\n  const st = status[meta.source];\n  st.requests++;\n  const raw = r.json.body;\n  const body = typeof raw === 'string' ? raw : raw ? JSON.stringify(raw) : '';\n  if (r.json.error || !body) { st.errors++; return; }\n\n  const items = [];\n  if (meta.source === 'news') {\n    const blocks = body.match(/<item>[\\s\\S]*?<\\/item>/g);\n    if (!blocks) { if (!/<rss|<channel/.test(body)) st.errors++; }\n    for (const b of blocks || []) {\n      let title = tag(b, 'title');\n      const link = tag(b, 'link');\n      let publisher = tag(b, 'source') || null;\n      if (publisher && title.endsWith(' - ' + publisher)) {\n        title = title.slice(0, -(' - ' + publisher).length);\n      } else {\n        const k = title.lastIndexOf(' - ');\n        if (k > 20) { publisher = publisher || title.slice(k + 3); title = title.slice(0, k); }\n      }\n      if (!title || !/^https?:\\/\\//.test(link)) continue;\n      items.push({ source: 'news', cluster: meta.cluster, title, url: link, publisher, published_at: toIso(tag(b, 'pubDate')) });\n    }\n  } else {\n    let j;\n    try { j = JSON.parse(body); } catch (e) { st.errors++; st.note = 'Respons YouTube bukan JSON'; return; }\n    if (j.error) { st.errors++; st.note = 'YouTube API: ' + String(j.error.message || 'error').slice(0, 160); return; }\n    for (const v of j.items || []) {\n      const id = v.id && v.id.videoId;\n      if (!id || !v.snippet) continue;\n      items.push({\n        source: 'yt', cluster: meta.cluster, title: decode(v.snippet.title),\n        url: 'https://www.youtube.com/watch?v=' + id, publisher: v.snippet.channelTitle || null,\n        published_at: toIso(v.snippet.publishedAt),\n      });\n    }\n  }\n  const key = meta.cluster + '|' + meta.source;\n  buckets[key] = buckets[key] || {};\n  buckets[key][meta.window] = items;\n});\n\nconst seenUrl = new Set();\nconst seenTitle = new Set();\nconst items = [];\nfor (const key of Object.keys(buckets)) {\n  const b = buckets[key];\n  const pool = (b['1d'] && b['1d'].length ? b['1d'] : b['3d'] && b['3d'].length ? b['3d'] : b['7d']) || [];\n  let n = 0;\n  for (const it of pool) {\n    const t = it.title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();\n    if (seenUrl.has(it.url) || seenTitle.has(t)) continue;\n    seenUrl.add(it.url); seenTitle.add(t);\n    items.push(it);\n    status[it.source].count++;\n    if (++n >= PER_QUERY) break;\n  }\n}\n\nconst sources = [];\nconst g = status.news;\nsources.push({\n  key: 'gnews', label: 'Google News RSS (ID)',\n  ok: g.requests > 0 && g.errors < g.requests, count: g.count,\n  ...(g.errors ? { note: g.errors + ' dari ' + g.requests + ' permintaan gagal' } : {}),\n});\nconst y = status.yt;\nif (y.requests === 0) {\n  sources.push({ key: 'youtube', label: 'YouTube Data API', ok: false, count: 0, note: 'YOUTUBE_API_KEY belum diisi' });\n} else {\n  sources.push({\n    key: 'youtube', label: 'YouTube Data API', ok: y.errors < y.requests, count: y.count,\n    ...(y.note ? { note: y.note } : y.errors ? { note: y.errors + ' dari ' + y.requests + ' permintaan gagal' } : {}),\n  });\n}\n\nconst firstReq = reqs[0] || {};\nconst startedAt = firstReq.startedAt || new Date().toISOString();\nreturn [{ json: {\n  run_id: 'n8n-' + $execution.id + '-' + Date.parse(startedAt),\n  trigger: firstReq.trigger === 'manual' ? 'manual' : 'schedule',\n  started_at: startedAt,\n  finished_at: new Date().toISOString(),\n  items,\n  sources,\n} }];"
+      }
+    },
+    {
+      "id": "0b6a2d1e-1f0a-4a63-9a0b-000000000008",
+      "name": "Kirim ke Polia",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        -60
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.POLIA_INTERNAL_URL }}/api/internal/trends",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-polia-key",
+              "value": "={{ $env.POLIA_INTERNAL_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Setiap hari 06:00 WIB": {
+      "main": [
+        [
+          {
+            "node": "Daftar kueri",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Jalankan sekarang (internal)": {
+      "main": [
+        [
+          {
+            "node": "Cek kunci",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cek kunci": {
+      "main": [
+        [
+          {
+            "node": "Daftar kueri",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daftar kueri": {
+      "main": [
+        [
+          {
+            "node": "Ambil sumber",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ambil sumber": {
+      "main": [
+        [
+          {
+            "node": "Urai & normalisasi",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Urai & normalisasi": {
+      "main": [
+        [
+          {
+            "node": "Kirim ke Polia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
